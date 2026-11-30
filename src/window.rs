@@ -960,7 +960,9 @@ impl AppWindow {
         if !problems.is_empty() {
             self.report_layout(&problems.join("; "));
         }
+        let text_rendering_mode = s.text_rendering_mode;
         if settings::set(s) {
+            cx.set_text_rendering_mode(text_rendering_mode.into());
             for term in self.terms.values() {
                 term.view.read(cx).refresh_theme();
             }
