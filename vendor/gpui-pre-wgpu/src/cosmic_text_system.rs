@@ -13,13 +13,261 @@ use gpui::{
 
 use itertools::Itertools;
 use parking_lot::RwLock;
+use skrifa::MetadataProvider as _;
 use smallvec::SmallVec;
 use std::{borrow::Cow, ops::Range, sync::Arc};
 use swash::{
     scale::{Render, ScaleContext, Source, StrikeWith},
-    zeno::{Format, Vector},
+    zeno::{Command, Format, Mask, Origin, Vector},
 };
 use unicode_segmentation::UnicodeSegmentation;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontconfigHintStyle {
+    None,
+    Slight,
+    Medium,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FontconfigRenderSettings {
+    rendering_mode: TextRenderingMode,
+    hint_style: FontconfigHintStyle,
+}
+
+#[cfg(all(target_os = "linux", not(target_family = "wasm")))]
+fn fontconfig_render_settings() -> FontconfigRenderSettings {
+    use fontconfig_sys::constants::{
+        FC_HINTING, FC_HINT_FULL, FC_HINT_MEDIUM, FC_HINT_NONE, FC_HINT_SLIGHT, FC_HINT_STYLE,
+        FC_RGBA, FC_RGBA_BGR, FC_RGBA_NONE, FC_RGBA_RGB, FC_RGBA_UNKNOWN,
+    };
+    use fontconfig_sys::{
+        FcConfigDestroy, FcConfigSubstitute, FcDefaultSubstitute, FcInitLoadConfig, FcMatchFont,
+        FcMatchPattern, FcPatternCreate, FcPatternDestroy, FcPatternGetBool, FcPatternGetInteger,
+        FcResultMatch,
+    };
+    use std::ffi::c_int;
+    use std::sync::OnceLock;
+
+    static SETTINGS: OnceLock<FontconfigRenderSettings> = OnceLock::new();
+    *SETTINGS.get_or_init(|| {
+        let fallback = FontconfigRenderSettings {
+            rendering_mode: TextRenderingMode::Subpixel,
+            hint_style: FontconfigHintStyle::Slight,
+        };
+        unsafe {
+            let cfg = FcInitLoadConfig();
+            if cfg.is_null() {
+                return fallback;
+            }
+            let pat = FcPatternCreate();
+            if pat.is_null() {
+                FcConfigDestroy(cfg);
+                return fallback;
+            }
+            FcConfigSubstitute(cfg, pat, FcMatchPattern);
+            FcDefaultSubstitute(pat);
+            FcConfigSubstitute(cfg, pat, FcMatchFont);
+
+            let mut rgba: c_int = FC_RGBA_UNKNOWN;
+            let rendering_mode = if FcPatternGetInteger(
+                pat,
+                FC_RGBA.as_ptr() as *const _,
+                0,
+                &mut rgba,
+            ) == FcResultMatch
+            {
+                match rgba {
+                    FC_RGBA_NONE => TextRenderingMode::Grayscale,
+                    FC_RGBA_RGB | FC_RGBA_BGR => TextRenderingMode::Subpixel,
+                    _ => fallback.rendering_mode,
+                }
+            } else {
+                fallback.rendering_mode
+            };
+
+            let mut hinting: c_int = 1;
+            let hinting_enabled = FcPatternGetBool(
+                pat,
+                FC_HINTING.as_ptr() as *const _,
+                0,
+                &mut hinting,
+            ) != FcResultMatch
+                || hinting != 0;
+
+            let mut fc_hint_style: c_int = FC_HINT_SLIGHT;
+            let hint_style = if !hinting_enabled {
+                FontconfigHintStyle::None
+            } else if FcPatternGetInteger(
+                pat,
+                FC_HINT_STYLE.as_ptr() as *const _,
+                0,
+                &mut fc_hint_style,
+            ) == FcResultMatch
+            {
+                match fc_hint_style {
+                    FC_HINT_NONE => FontconfigHintStyle::None,
+                    FC_HINT_SLIGHT => FontconfigHintStyle::Slight,
+                    FC_HINT_MEDIUM => FontconfigHintStyle::Medium,
+                    FC_HINT_FULL => FontconfigHintStyle::Full,
+                    _ => fallback.hint_style,
+                }
+            } else {
+                fallback.hint_style
+            };
+
+            FcPatternDestroy(pat);
+            FcConfigDestroy(cfg);
+
+            FontconfigRenderSettings {
+                rendering_mode,
+                hint_style,
+            }
+        }
+    })
+}
+
+#[cfg(not(all(target_os = "linux", not(target_family = "wasm"))))]
+fn fontconfig_render_settings() -> FontconfigRenderSettings {
+    FontconfigRenderSettings {
+        rendering_mode: TextRenderingMode::Subpixel,
+        hint_style: FontconfigHintStyle::Full,
+    }
+}
+
+struct SkrifaZenoPen(Vec<Command>);
+
+impl skrifa::outline::OutlinePen for SkrifaZenoPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.push(Command::MoveTo(Vector::new(x, y)));
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.push(Command::LineTo(Vector::new(x, y)));
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        self.0
+            .push(Command::QuadTo(Vector::new(cx0, cy0), Vector::new(x, y)));
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.0.push(Command::CurveTo(
+            Vector::new(cx0, cy0),
+            Vector::new(cx1, cy1),
+            Vector::new(x, y),
+        ));
+    }
+
+    fn close(&mut self) {
+        self.0.push(Command::Close);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_outline_with_skrifa(
+    hinting_cache: &mut HashMap<(cosmic_text::fontdb::ID, u32, bool), skrifa::outline::HintingInstance>,
+    font_db_id: cosmic_text::fontdb::ID,
+    data: &[u8],
+    face_index: u32,
+    glyph_id: u16,
+    scaled_size: f32,
+    subpixel_offset: Vector,
+    subpixel_rendering: bool,
+) -> Option<swash::scale::image::Image> {
+    use skrifa::instance::{LocationRef, Size as SkrifaSize};
+    use skrifa::outline::{
+        DrawSettings, Engine, HintingInstance, HintingOptions, OutlineGlyphFormat, SmoothMode,
+        Target,
+    };
+
+    let font = skrifa::FontRef::from_index(data, face_index).ok()?;
+    let outlines = font.outline_glyphs();
+    let glyph = outlines.get(skrifa::GlyphId::from(glyph_id))?;
+    let size = SkrifaSize::new(scaled_size);
+    let hint_style = fontconfig_render_settings().hint_style;
+
+    let mut pen = SkrifaZenoPen(Vec::new());
+    match hint_style {
+        FontconfigHintStyle::None => {
+            glyph
+                .draw(DrawSettings::unhinted(size, LocationRef::default()), &mut pen)
+                .ok()?;
+        }
+        FontconfigHintStyle::Slight | FontconfigHintStyle::Medium | FontconfigHintStyle::Full => {
+            let key = (font_db_id, scaled_size.to_bits(), subpixel_rendering);
+            if !hinting_cache.contains_key(&key) {
+                let (engine, mode) = match hint_style {
+                    // Match FreeType FT_LOAD_TARGET_LIGHT: autohinter for TrueType (glyf),
+                    // native hinter for CFF/CFF2 (e.g. SF Pro Text).
+                    FontconfigHintStyle::Slight | FontconfigHintStyle::Medium => {
+                        let engine = match outlines.format() {
+                            Some(OutlineGlyphFormat::Glyf) => Engine::Auto(None),
+                            _ => Engine::AutoFallback,
+                        };
+                        (engine, SmoothMode::Light)
+                    }
+                    FontconfigHintStyle::Full => (
+                        Engine::AutoFallback,
+                        if subpixel_rendering {
+                            SmoothMode::Lcd
+                        } else {
+                            SmoothMode::Normal
+                        },
+                    ),
+                    FontconfigHintStyle::None => unreachable!(),
+                };
+                let opts = HintingOptions {
+                    engine,
+                    target: Target::Smooth {
+                        mode,
+                        symmetric_rendering: false,
+                        preserve_linear_metrics: true,
+                    },
+                };
+                let instance =
+                    HintingInstance::new(&outlines, size, LocationRef::default(), opts).ok()?;
+                hinting_cache.insert(key, instance);
+            }
+            let hinting = hinting_cache.get(&key)?;
+            glyph
+                .draw(DrawSettings::hinted(hinting, false), &mut pen)
+                .ok()?;
+        }
+    }
+
+    if pen.0.is_empty() {
+        return Some(swash::scale::image::Image::new());
+    }
+
+    let format = if subpixel_rendering {
+        Format::subpixel_bgra()
+    } else {
+        Format::Alpha
+    };
+    let mut bitmap = Vec::new();
+    let placement = Mask::new(&pen.0[..])
+        .origin(Origin::BottomLeft)
+        .format(format)
+        .offset(subpixel_offset)
+        .render_offset(subpixel_offset)
+        .inspect(|fmt, w, h| {
+            bitmap.resize(fmt.buffer_size(w, h), 0);
+        })
+        .render_into(&mut bitmap[..], None);
+
+    Some(swash::scale::image::Image {
+        source: Source::Outline,
+        content: if subpixel_rendering {
+            swash::scale::image::Content::SubpixelMask
+        } else {
+            swash::scale::image::Content::Mask
+        },
+        placement,
+        data: bitmap,
+    })
+}
 
 pub struct CosmicTextSystem(RwLock<CosmicTextSystemState>);
 
@@ -55,6 +303,7 @@ struct CosmicTextSystemState {
     scratch: ShapeBuffer,
     color_fallbacks: HashMap<(FontId, u32, String), Option<ColorFallback>>,
     swash_scale_context: ScaleContext,
+    hinting_cache: HashMap<(cosmic_text::fontdb::ID, u32, bool), skrifa::outline::HintingInstance>,
     pending_glyph_image: Option<(RenderGlyphParams, swash::scale::image::Image)>,
     #[cfg(feature = "test-support")]
     glyph_image_renders: usize,
@@ -151,6 +400,7 @@ impl CosmicTextSystem {
             scratch: ShapeBuffer::default(),
             color_fallbacks: HashMap::default(),
             swash_scale_context: ScaleContext::new(),
+            hinting_cache: HashMap::default(),
             pending_glyph_image: None,
             #[cfg(feature = "test-support")]
             glyph_image_renders: 0,
@@ -173,6 +423,7 @@ impl CosmicTextSystem {
             scratch: ShapeBuffer::default(),
             color_fallbacks: HashMap::default(),
             swash_scale_context: ScaleContext::new(),
+            hinting_cache: HashMap::default(),
             pending_glyph_image: None,
             #[cfg(feature = "test-support")]
             glyph_image_renders: 0,
@@ -349,7 +600,7 @@ impl PlatformTextSystem for CosmicTextSystem {
         _font_id: FontId,
         _font_size: Pixels,
     ) -> TextRenderingMode {
-        TextRenderingMode::Subpixel
+        fontconfig_render_settings().rendering_mode
     }
 }
 
@@ -646,10 +897,38 @@ impl CosmicTextSystemState {
         }
 
         let subpixel_offset = Vector::new(
-            params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32 / params.scale_factor,
-            params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32 / params.scale_factor,
+            params.subpixel_variant.x as f32 / SUBPIXEL_VARIANTS_X as f32,
+            params.subpixel_variant.y as f32 / SUBPIXEL_VARIANTS_Y as f32,
         );
 
+        let has_exact_alpha_bitmap = !params.is_emoji
+            && alpha_bitmap(font_ref, glyph_id, pixels_per_em)
+                .is_some_and(|bitmap| bitmap.pixels_per_em == pixels_per_em);
+
+        if !params.is_emoji && !has_exact_alpha_bitmap {
+            let font = loaded_font.font.clone();
+            let font_db_id = font.id();
+            let face_index = self
+                .font_system
+                .db()
+                .face(font_db_id)
+                .map_or(0, |face| face.index);
+            if let Some(image) = render_outline_with_skrifa(
+                &mut self.hinting_cache,
+                font_db_id,
+                font.data(),
+                face_index,
+                glyph_id,
+                pixel_size * params.scale_factor,
+                subpixel_offset,
+                params.subpixel_rendering,
+            ) {
+                return Ok(image);
+            }
+        }
+
+        let loaded_font = &self.loaded_fonts[params.font_id.0];
+        let font_ref = loaded_font.font.as_swash();
         let mut scaler = self
             .swash_scale_context
             .builder(font_ref)
