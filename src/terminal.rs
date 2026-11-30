@@ -1624,10 +1624,18 @@ fn is_icon(text: &str) -> bool {
 }
 
 /// Keep the configured font’s icon proportions; only fit bundled fallback glyphs.
-fn fallback_icon(text: &str, font: &Font, ts: &gpui::TextSystem) -> Option<IconGlyph> {
+fn fallback_icon(text: &str, font: &Font, ts: &gpui::WindowTextSystem) -> Option<IconGlyph> {
     let c = text.chars().next().filter(|_| is_icon(text))?;
+    let size = px(crate::settings::font_size());
     let id = ts.resolve_font(font);
-    if ts.advance(id, px(crate::settings::font_size()), c).is_ok() {
+    if ts.advance(id, size, c).is_ok() {
+        return None;
+    }
+    // If the configured font fallback stack already supplies this icon (e.g. a Nerd Font),
+    // let normal shaping render it instead of overriding with the bundled Symbols Nerd Font.
+    let run = TextRun { len: text.len(), font: font.clone(), ..Default::default() };
+    let line = ts.shape_line(text.to_owned().into(), size, &[run], None);
+    if line.runs.iter().any(|r| r.glyphs.iter().any(|g| g.id.0 != 0)) {
         return None;
     }
     icon_glyph(c)
