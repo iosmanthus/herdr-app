@@ -3299,7 +3299,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
             cx,
         );
 
-        self.state.update(cx, |state, cx| {
+        let ime_moved = self.state.update(cx, |state, cx| {
+            // HERDR: the platform asks for the caret's place only when the window
+            // gains focus or a composition changes; report it again when it moves
+            // or when this input starts to take the keyboard, so an input
+            // method's mode indicator and candidate window follow the caret.
+            let ime_at = if focused { prepaint.last_layout.cursor_bounds } else { None };
+            let ime_moved = ime_at.is_some() && ime_at != state.ime_reported;
+            state.ime_reported = ime_at;
             let geometry_changed = state.last_bounds != Some(bounds)
                 || state.input_bounds != input_bounds
                 || state.scroll_size != prepaint.scroll_size
@@ -3321,7 +3328,11 @@ impl<M: InputModeKind> Element for TextElement<M> {
             if geometry_changed {
                 cx.notify();
             }
+            ime_moved
         });
+        if ime_moved {
+            window.invalidate_character_coordinates();
+        }
 
         if let Some(hitbox) = prepaint.hover_definition_hitbox.as_ref()
             && !window.modifiers().alt

@@ -137,6 +137,9 @@ struct Grid {
     /// The cursor's cell in window coordinates, from the last paint: where the
     /// input method puts its candidate window.
     cursor_at: Option<Bounds<Pixels>>,
+    /// The cursor cell last reported to the platform's input method, while
+    /// this terminal takes input; None while it doesn't.
+    ime_reported: Option<Bounds<Pixels>>,
     /// The scroll thumb's grabbable lane from the last paint, in window
     /// coordinates (wider than the few px drawn).
     thumb: Option<Bounds<Pixels>>,
@@ -339,6 +342,7 @@ impl TerminalView {
                 link_spans: Vec::new(),
                 marked: None,
                 cursor_at: None,
+                ime_reported: None,
                 thumb: None,
                 track: None,
                 painted: Vec::new(),
@@ -2629,6 +2633,22 @@ impl Render for TerminalView {
                     },
                     move |bounds, _, window, cx| {
                         paint_grid(bounds, &grid_paint, focused, window, cx);
+                        // The platform asks for the cursor's place only when
+                        // the window gains focus or a composition changes, so
+                        // an input method's mode indicator and first candidate
+                        // window would show where the cursor was back then.
+                        // Report it again when it moves, or when this terminal
+                        // starts to take input (another pane had it before).
+                        let report = {
+                            let mut g = grid_paint.borrow_mut();
+                            let at = if terminal_focused { g.cursor_at } else { None };
+                            let moved = at.is_some() && at != g.ime_reported;
+                            g.ime_reported = at;
+                            moved
+                        };
+                        if report {
+                            window.invalidate_character_coordinates();
+                        }
                         let view = selection_view.clone();
                         window.on_mouse_event(move |ev: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
