@@ -296,6 +296,92 @@ fn code_fallback(root: &str) -> Option<&'static str> {
     })
 }
 
+/// HERDR: the syntax for a file, from an explicit language, then the file's
+/// name (`Dockerfile`, `Makefile`), its extension, and its first line (a
+/// shebang). Returns the syntax's name, which `EditorState`'s `language`
+/// accepts too.
+pub fn syntax_name_for(path: Option<&str>, language: Option<&str>, first_line: Option<&str>) -> Option<String> {
+    resolve_syntax(path, language, first_line).map(|syntax| syntax.name.clone())
+}
+
+fn resolve_syntax(
+    path: Option<&str>,
+    language: Option<&str>,
+    first_line: Option<&str>,
+) -> Option<&'static SyntaxReference> {
+    if let Some(syntax) = language.filter(|l| !l.is_empty()).and_then(find_syntax) {
+        return Some(syntax);
+    }
+    if let Some(name) = path.and_then(|p| p.rsplit(['/', '\\']).next()).filter(|n| !n.is_empty()) {
+        let by_name = SYNTAX_SET.find_syntax_by_extension(name).or_else(|| {
+            let extension = name.rsplit_once('.').map(|(_, extension)| extension)?;
+            SYNTAX_SET
+                .find_syntax_by_extension(extension)
+                .or_else(|| SYNTAX_SET.find_syntax_by_extension(&extension.to_ascii_lowercase()))
+        });
+        if by_name.is_some() {
+            return by_name;
+        }
+    }
+    first_line.and_then(|line| SYNTAX_SET.find_syntax_by_first_line(line))
+}
+
+/// HERDR: one line's highlights for a mod: `(start, end, name)`, with start and
+/// end in UTF-16 code units from the line's start (JavaScript string offsets).
+pub type LineHighlight = (usize, usize, &'static str);
+
+/// HERDR: highlights a whole text for `herdr.highlight`, split into lines (at
+/// `\n`; a trailing `\r` belongs to its line). Highlights that span lines (a
+/// block comment, a multi-line string) are cut at each line end. None when no
+/// syntax matches.
+pub fn highlight_lines(
+    path: Option<&str>,
+    language: Option<&str>,
+    text: &str,
+) -> Option<(String, Vec<Vec<LineHighlight>>)> {
+    let first_line = text.lines().next();
+    let syntax = resolve_syntax(path, language, first_line)?;
+    let mut highlighter = SyntectHighlighter {
+        language: syntax.name.clone().into(),
+        syntax,
+        highlights: Vec::new(),
+        fold_ranges: Vec::new(),
+        semantic_names: HashMap::new(),
+    };
+    highlighter.reparse(text);
+    let mut lines = Vec::new();
+    let mut pending = highlighter.highlights.into_iter().peekable();
+    let mut carried: Option<(Range<usize>, &'static str)> = None;
+    let mut line_start = 0;
+    for line in text.split('\n') {
+        let line_end = line_start + line.len();
+        let mut out = Vec::new();
+        let utf16 = |byte: usize| line[..byte - line_start].encode_utf16().count();
+        loop {
+            let (range, name) = match carried.take() {
+                Some(next) => next,
+                None => match pending.next_if(|(range, _)| range.start < line_end) {
+                    Some(next) => next,
+                    None => break,
+                },
+            };
+            let start = range.start.max(line_start);
+            let end = range.end.min(line_end);
+            if start < end {
+                out.push((utf16(start), utf16(end), name));
+            }
+            if range.end > line_end + 1 {
+                // The newline itself is not part of a line; continue after it.
+                carried = Some((line_end + 1..range.end, name));
+                break;
+            }
+        }
+        lines.push(out);
+        line_start = line_end + 1;
+    }
+    Some((syntax.name.clone(), lines))
+}
+
 fn brace_fold_ranges(text: &str) -> Vec<FoldRange> {
     let mut starts = Vec::new();
     let mut ranges = Vec::new();
@@ -427,6 +513,30 @@ mod tests {
         for expected in ["comment", "string", "keyword", "attribute"] {
             assert!(names.iter().any(|(_, name)| *name == expected), "{expected} in {names:?}");
         }
+    }
+
+    #[test]
+    fn syntax_follows_name_extension_and_first_line() {
+        assert_eq!(syntax_name_for(Some("/x/Makefile"), None, None).as_deref(), Some("Makefile"));
+        assert_eq!(syntax_name_for(Some("a/b.rs"), None, None).as_deref(), Some("Rust"));
+        assert_eq!(syntax_name_for(Some("a/B.RS"), None, None).as_deref(), Some("Rust"));
+        assert!(syntax_name_for(Some("run"), None, Some("#!/usr/bin/env python3")).is_some());
+        assert_eq!(syntax_name_for(Some("a.rs"), Some("python"), None).as_deref(), Some("Python"));
+        assert!(syntax_name_for(Some("notes"), None, Some("plain")).is_none());
+    }
+
+    #[test]
+    fn line_highlights_use_utf16_columns_and_split_at_line_ends() {
+        let text = "/* 中\nx */ let y = 1;\n";
+        let (language, lines) = highlight_lines(None, Some("rs"), text).unwrap();
+        assert_eq!(language, "Rust");
+        assert_eq!(lines.len(), 3);
+        // "/* 中" is 4 UTF-16 units: the comment runs to the end of line 1 and
+        // goes on at the start of line 2.
+        assert!(lines[0].iter().any(|&(_, e, n)| e == 4 && n == "comment"), "{lines:?}");
+        assert!(lines[1].iter().any(|&(s, _, n)| s == 0 && n == "comment"), "{lines:?}");
+        assert!(lines[1].iter().any(|&(_, _, n)| n == "keyword"));
+        assert!(lines[2].is_empty());
     }
 
     fn highlight_names<'a>(language: &str, text: &'a str) -> Vec<(&'a str, &'static str)> {

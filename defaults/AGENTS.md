@@ -1249,6 +1249,10 @@ All of it is in `herdr.d.ts`. In short:
   `pickFiles({ prompt, multiple })`: the system's file picker (here only),
   resolves with the files' paths or null on cancel, and rejects if the picker fails
   or a path cannot be represented as a string.
+- Highlighting: `highlight(text, { path, language })` returns the code
+  editor's highlighting as runs per line (`[start, end, name]`, UTF-16
+  offsets), off the UI thread; `syntaxFor({ path, firstLine })` names the
+  syntax for `EditorState`. Highlight whole files, not diff fragments.
 - Files: `readTextFile(path, { on })` (here, or on that machine),
   `writeTextFile(path, text, expected)` (here only), and
   `watchFolder(dir)` (here only; poll a remote space's folder): resolves with the changed paths the next time anything

@@ -27,6 +27,25 @@ export function checking(): boolean;
 /** Reads UTF-8 text (up to 1 MiB), or null if absent. Runs off the UI thread.
  *  `on`: from that machine (a space's `machine`). */
 export function readTextFile(path: string, options?: { on?: string | null }): Promise<string | null>;
+/** One highlighted run in a line: start and end in UTF-16 code units from the line's start
+ *  (JavaScript string offsets), and its semantic name: keyword, string, comment, function,
+ *  type, number, constant, variable, operator, punctuation, boolean, string.escape, tag,
+ *  attribute, property, parameter, namespace, builtin, label, regexp; Markdown adds heading,
+ *  strong, emphasis, code, quote, list and link. Text between runs is plain. */
+export type HighlightRun = [start: number, end: number, name: string];
+
+/** Highlights text the way the code editor does, off the UI thread. The syntax comes from
+ *  `language` (a name or extension: "rust", "rs"), else `path`'s file name ("Dockerfile"),
+ *  extension, then the first line (a shebang). `lines` has one entry per `text.split("\n")`
+ *  line; a run that spans lines is cut at each line end. Null when no syntax matches.
+ *  Rejects text over 4 MiB. Highlight the old and the new file whole and pick lines from
+ *  each, rather than a diff's fragments, so strings and comments that span lines stay right. */
+export function highlight(text: string, options?: { path?: string; language?: string }): Promise<{ language: string; lines: HighlightRun[][] } | null>;
+
+/** The syntax's name for a file (same order as highlight; `firstLine` for a shebang), or null.
+ *  `EditorState.new({ language })` takes it. */
+export function syntaxFor(options: { path?: string; language?: string; firstLine?: string }): string | null;
+
 /** Writes UTF-8 text only if it still matches expected (null creates a new file).
  * Rejects on a stale snapshot; existing files are replaced atomically. */
 export function writeTextFile(path: string, text: string, expected: string | null): Promise<null>;
