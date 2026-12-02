@@ -463,6 +463,9 @@ pub struct InputBaseState<M: InputModeKind> {
     /// The text bounds
     pub(super) last_bounds: Option<Bounds<Pixels>>,
     pub(super) last_selected_range: Option<CursorSelection>,
+    /// HERDR: the caret last reported to the platform's input method while
+    /// focused; None while unfocused.
+    pub(super) ime_reported: Option<Bounds<Pixels>>,
     pub(super) selecting: bool,
     /// Anchor point of an in-progress columnar (block) selection.
     pub(super) column_select_start: Option<ColumnarPoint>,
@@ -852,6 +855,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             prepaint_caret_geometry: None,
             last_bounds: None,
             last_selected_range: None,
+            ime_reported: None,
             column_select_start: None,
             last_cursor: None,
             scroll_handle: ScrollHandle::new(),
