@@ -21,6 +21,7 @@
   fontconfig ? null,
   freetype ? null,
   libGL ? null,
+  zstd ? null,
   herdr-core ? null,
 }:
 let
@@ -136,6 +137,8 @@ rustPlatform.buildRustPackage {
     vulkan-loader
     fontconfig
     freetype
+    # zstd-sys (through llrt) probes pkg-config for libzstd.
+    zstd
   ];
 
   desktopItems = [
