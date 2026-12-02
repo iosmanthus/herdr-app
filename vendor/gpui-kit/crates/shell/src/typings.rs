@@ -3333,6 +3333,9 @@ const BASE: &str = r#"  /** A row. */
       hard_tabs?: boolean;
       /** Semantic colors: keyword, string, comment, function, type, number,
        * constant, variable, operator, punctuation, boolean, string.escape.
+       * Finer names fall back to these when unset: tag, label and builtin to
+       * keyword; attribute and namespace to type; property and parameter to
+       * variable; regexp to string.
        * Markdown ("markdown" or "md") adds heading, strong, emphasis, code,
        * quote, list and link. Unset heading, strong and list use keyword's color,
        * code uses string, quote uses comment, and link URLs use function.

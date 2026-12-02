@@ -10,9 +10,12 @@ use syntect::{
     util::LinesWithEndings,
 };
 
-/// Loading the default syntax definitions deserializes a few megabytes, so share
-/// one set across every highlighter instance.
-static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(SyntaxSet::load_defaults_newlines);
+/// Loading the syntax definitions deserializes a few megabytes, so share one set
+/// across every highlighter instance.
+///
+/// HERDR: bat's set through two-face (about 220 syntaxes, among them Nix, TOML,
+/// TypeScript, Terraform and Dockerfile) instead of syntect's 75 defaults.
+static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
 /// A small, WASM-compatible example adapter for Base's parser-independent
 /// highlighting API. Syntect identifies scopes; the application-owned resolver
@@ -171,6 +174,8 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
         "comment"
     } else if scope.starts_with("constant.character.escape") {
         "string.escape"
+    } else if scope.starts_with("string.regexp") {
+        "regexp"
     } else if scope.starts_with("string") {
         "string"
     } else if scope.starts_with("constant.numeric") {
@@ -181,13 +186,37 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
         "operator"
     } else if scope.starts_with("keyword") || scope.starts_with("storage") {
         "keyword"
+    // HERDR: the finer names VS Code themes color apart. Each falls back to a
+    // coarse name (`code_fallback`), so a mod that sets only those still works.
+    } else if scope.starts_with("entity.name.tag") {
+        "tag"
+    } else if scope.starts_with("entity.other.attribute-name") {
+        "attribute"
+    } else if scope.starts_with("support.type.property-name")
+        || scope.starts_with("meta.object-literal.key")
+        || scope.starts_with("variable.other.property")
+        || scope.starts_with("variable.other.member")
+        || scope.starts_with("variable.other.field")
+    {
+        "property"
     } else if scope.starts_with("entity.name.function") || scope.starts_with("support.function") {
         "function"
+    } else if scope.starts_with("entity.name.namespace") || scope.starts_with("entity.name.module") {
+        "namespace"
     } else if scope.starts_with("entity.name.type")
         || scope.starts_with("entity.name.class")
+        || scope.starts_with("entity.name.enum")
+        || scope.starts_with("entity.name.table")
         || scope.starts_with("support.type")
+        || scope.starts_with("support.class")
     {
         "type"
+    } else if scope.starts_with("variable.parameter") {
+        "parameter"
+    } else if scope.starts_with("variable.language") {
+        "builtin"
+    } else if scope.starts_with("entity.name.label") {
+        "label"
     } else if scope.starts_with("variable") {
         "variable"
     } else if scope.starts_with("constant") {
@@ -248,6 +277,17 @@ fn markup_fallback(root: &str) -> Option<&'static str> {
     })
 }
 
+/// HERDR: the same for the finer code names, which older mods do not know.
+fn code_fallback(root: &str) -> Option<&'static str> {
+    Some(match root {
+        "tag" | "label" | "builtin" => "keyword",
+        "attribute" | "namespace" => "type",
+        "property" | "parameter" => "variable",
+        "regexp" => "string",
+        _ => return None,
+    })
+}
+
 fn brace_fold_ranges(text: &str) -> Vec<FoldRange> {
     let mut starts = Vec::new();
     let mut ranges = Vec::new();
@@ -287,7 +327,7 @@ pub(crate) struct SyntaxStyles(pub std::collections::HashMap<String, gpui::Hsla>
 impl HighlightStyleResolver for SyntaxStyles {
     fn style(&self, name: &str) -> Option<HighlightStyle> {
         let root = name.split('.').next()?;
-        let fallback = markup_fallback(root);
+        let fallback = markup_fallback(root).or_else(|| code_fallback(root));
         let color = self
             .0
             .get(name)
@@ -344,6 +384,34 @@ mod tests {
         assert!(find_syntax("rust").is_some());
         assert!(find_syntax("rs").is_some());
         assert!(find_syntax("unknown-language").is_none());
+    }
+
+    #[test]
+    fn bat_syntaxes_are_available() {
+        for language in ["nix", "toml", "ts", "tsx", "Dockerfile", "tf", "hcl", "Makefile", "zig", "kt", "proto"] {
+            assert!(find_syntax(language).is_some(), "{language}");
+        }
+    }
+
+    #[test]
+    fn finer_names_fall_back_to_coarse_ones() {
+        let color = gpui::rgb(0x112233).into();
+        let styles = SyntaxStyles(HashMap::from([("variable".into(), color), ("type".into(), color)]));
+        assert_eq!(styles.style("property").unwrap().color, Some(color));
+        assert_eq!(styles.style("parameter").unwrap().color, Some(color));
+        assert_eq!(styles.style("attribute").unwrap().color, Some(color));
+        let own = gpui::rgb(0x445566).into();
+        let styles = SyntaxStyles(HashMap::from([("variable".into(), color), ("property".into(), own)]));
+        assert_eq!(styles.style("property").unwrap().color, Some(own));
+    }
+
+    #[test]
+    fn nix_is_highlighted() {
+        let text = "{ pkgs, ... }:\n# note\nlet x = \"s\"; in { a.b = 1; f = y: y; }\n";
+        let names = highlight_names("nix", text);
+        for expected in ["comment", "string", "keyword", "attribute"] {
+            assert!(names.iter().any(|(_, name)| *name == expected), "{expected} in {names:?}");
+        }
     }
 
     fn highlight_names<'a>(language: &str, text: &'a str) -> Vec<(&'a str, &'static str)> {

@@ -3547,6 +3547,7 @@ dependencies = [
  "syntect",
  "tracing",
  "tungstenite",
+ "two-face",
  "usvg",
  "wait-timeout",
  "windows 0.58.0",
@@ -8505,6 +8506,17 @@ dependencies = [
  "thiserror 2.0.20",
  "url",
  "webpki-roots 0.26.11",
+]
+
+[[package]]
+name = "two-face"
+version = "0.5.3+bat-0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8476eba391d01c32d3ef40325aa305a890d797aa57d906d14ac632479ceb22b5"
+dependencies = [
+ "serde",
+ "serde_derive",
+ "syntect",
 ]
 
 [[package]]
