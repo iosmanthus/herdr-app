@@ -868,6 +868,9 @@ fn opt_str(v: Option<&HostValue>, key: &str) -> Option<String> {
     v.and_then(|o| o.get(key)).and_then(HostValue::as_str).map(str::to_owned)
 }
 
+/// The largest text `highlight` takes.
+const HIGHLIGHT_LIMIT: usize = 4 << 20;
+
 const EXEC_LIMIT: Duration = Duration::from_secs(30);
 const EXEC_MAX: Duration = Duration::from_secs(600);
 const EXEC_OUTPUT: u64 = 8 << 20;
@@ -1145,6 +1148,35 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 let text = read.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
                 Ok(text.map(HostValue::from).unwrap_or(HostValue::Null))
             })
+        })
+        .async_function("highlight", |a| {
+            let text = a.string(0)?.to_owned();
+            if text.len() > HIGHLIGHT_LIMIT {
+                return Err(HostError::new("text too large to highlight (over 4 MiB)"));
+            }
+            let path = opt_str(a.get(1), "path");
+            let language = opt_str(a.get(1), "language");
+            // Parsing a large file takes a while; keep it off the window thread.
+            let (tx, rx) = async_channel::bounded(1);
+            std::thread::spawn(move || {
+                let _ = tx.send_blocking(gpui_shell::highlight_lines(path.as_deref(), language.as_deref(), &text));
+            });
+            Ok(async move {
+                let found = rx.recv().await.map_err(|_| HostError::new("the highlighting was lost"))?;
+                Ok(match found {
+                    None => HostValue::Null,
+                    Some((language, lines)) => to_host(&json!({ "language": language, "lines": lines })),
+                })
+            })
+        })
+        .function("syntaxFor", |a| {
+            let options = a.get(0);
+            let name = gpui_shell::syntax_name_for(
+                opt_str(options, "path").as_deref(),
+                opt_str(options, "language").as_deref(),
+                opt_str(options, "firstLine").as_deref(),
+            );
+            Ok(name.map(HostValue::from).unwrap_or(HostValue::Null))
         })
         .async_function("writeTextFile", |a| {
             let expected = a.get(2).and_then(|v| match v { HostValue::Str(s) => Some(s.clone()), _ => None });
