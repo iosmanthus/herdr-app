@@ -221,6 +221,14 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
         "variable"
     } else if scope.starts_with("constant") {
         "constant"
+    // HERDR: a comment's or a string's delimiters take its color, as in VS Code
+    // themes, rather than the plain punctuation color.
+    } else if scope.starts_with("punctuation.definition.comment") {
+        "comment"
+    } else if scope.starts_with("punctuation.definition.string") {
+        "string"
+    } else if scope.starts_with("punctuation.definition.variable") {
+        "variable"
     } else if scope.starts_with("punctuation") {
         "punctuation"
     } else {
@@ -403,6 +411,13 @@ mod tests {
         let own = gpui::rgb(0x445566).into();
         let styles = SyntaxStyles(HashMap::from([("variable".into(), color), ("property".into(), own)]));
         assert_eq!(styles.style("property").unwrap().color, Some(own));
+    }
+
+    #[test]
+    fn delimiters_take_the_color_of_what_they_delimit() {
+        let names = highlight_names("rs", "// c\nlet s = \"x\";\n");
+        assert!(names.contains(&("//", "comment")), "{names:?}");
+        assert!(names.contains(&("\"", "string")), "{names:?}");
     }
 
     #[test]
