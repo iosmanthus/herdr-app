@@ -377,6 +377,19 @@ fn text_view_document_images_keep_policies_separate(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn document_data_images_decode_without_a_grant(cx: &mut TestAppContext) {
+    let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAYAAAD0In+KAAAAEUlEQVR4nGMUMgn7z8DAwAAACQ0BnfdmzRUAAAAASUVORK5CYII=";
+    assert_eq!(data_image(png).unwrap().as_deref(), Some(PNG));
+    let svg = r#"data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%222%22%20height%3D%221%22%3E%3Crect%20width%3D%222%22%20height%3D%221%22%2F%3E%3C%2Fsvg%3E"#;
+    let bytes = data_image(svg).unwrap().expect("an SVG data: URL");
+    assert!(cx.update(|cx| decode_image(bytes, cx.svg_renderer())).is_ok());
+    // Other URLs go through the grant; a data: URL must hold an image.
+    assert_eq!(data_image("https://images.example/image.png").unwrap(), None);
+    assert!(data_image("data:text/plain,hello").is_err());
+    assert!(data_image("data:image/png;base64,%%%").is_err());
+}
+
+#[gpui::test]
 fn document_svg_images_cannot_read_local_files(cx: &mut TestAppContext) {
     let path = std::env::temp_dir().join(format!("gpui-shell-svg-{}.png", std::process::id()));
     std::fs::write(&path, PNG).unwrap();

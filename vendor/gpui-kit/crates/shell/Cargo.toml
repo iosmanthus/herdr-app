@@ -77,6 +77,8 @@ two-face.workspace = true
 smol.workspace = true
 # Only to find the files an SVG image references; GPUI's version, which renders it.
 usvg = { version = "0.46", default-features = false }
+# Decodes the images a document carries inline as data: URLs.
+data-url = "0.3"
 tracing.workspace = true
 
 [dev-dependencies]
