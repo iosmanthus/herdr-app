@@ -165,6 +165,12 @@ impl Asset for DocumentImage {
         let timeout = cx.background_executor().timer(IMAGE_TIMEOUT);
         async move {
             let capabilities = capabilities.ok_or_else(denied_image)?;
+            // A data: URL carries its bytes in the document: nothing is
+            // requested, so no network grant applies. It decodes like a
+            // fetched image (an SVG still may not name local files).
+            if let Some(bytes) = data_image(uri.as_ref())? {
+                return decode_image(bytes, renderer);
+            }
             let url = image_url(&capabilities, uri.as_ref())?;
             smol::future::race(
                 async move {
@@ -183,9 +189,30 @@ impl Asset for DocumentImage {
     }
 }
 
+/// The bytes of a `data:` image URL, or None for any other URL.
+fn data_image(value: &str) -> Result<Option<Vec<u8>>, ImageCacheError> {
+    if !value.get(..5).is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:")) {
+        return Ok(None);
+    }
+    let invalid = || ImageCacheError::Asset("Invalid TextView data: image URL".into());
+    let url = data_url::DataUrl::process(value).map_err(|_| invalid())?;
+    if url.mime_type().type_ != "image" {
+        return Err(ImageCacheError::Asset(
+            "A TextView data: URL must hold an image".into(),
+        ));
+    }
+    let (bytes, _fragment) = url.decode_to_vec().map_err(|_| invalid())?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(ImageCacheError::Asset(
+            "TextView image exceeds the 8 MiB limit".into(),
+        ));
+    }
+    Ok(Some(bytes))
+}
+
 fn denied_image() -> ImageCacheError {
     ImageCacheError::Asset(
-        "TextView images require an absolute HTTP(S) URL and a capabilities.network GET grant"
+        "TextView images require a data: URL, or an absolute HTTP(S) URL and a capabilities.network GET grant"
             .into(),
     )
 }
