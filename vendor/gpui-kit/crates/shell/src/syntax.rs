@@ -170,6 +170,13 @@ fn semantic_name(scope: Scope, markdown: bool) -> Option<&'static str> {
     if markdown && let Some(name) = markup_name(&scope) {
         return Some(name);
     }
+    // HERDR: diff lines, in any grammar that marks them (Diff, patches in Git
+    // commit messages).
+    for (prefix, name) in [("markup.inserted", "inserted"), ("markup.deleted", "deleted"), ("markup.changed", "changed")] {
+        if scope.starts_with(prefix) {
+            return Some(name);
+        }
+    }
     let name = if scope.starts_with("comment") {
         "comment"
     } else if scope.starts_with("constant.character.escape") {
@@ -462,6 +469,9 @@ impl HighlightStyleResolver for SyntaxStyles {
                     "function" => 0x61afef,
                     "type" => 0xe5c07b,
                     "operator" => 0x56b6c2,
+                    "inserted" => 0x98c379,
+                    "deleted" => 0xe06c75,
+                    "changed" => 0xe5c07b,
                     // Unclassified identifiers and punctuation follow the theme foreground.
                     _ => return None,
                 };
@@ -499,6 +509,8 @@ mod tests {
         assert!(rust.iter().any(|(range, _)| range == &(0..2)), "{rust:?}");
         assert!(!code_block_styles(None, "#!/bin/sh\necho hi\n").is_empty());
         assert!(code_block_styles(None, "plain words").is_empty());
+        let diff = code_block_styles(Some("diff"), "- old\n+ new\n");
+        assert_eq!(diff.len(), 2, "{diff:?}");
         assert!(code_block_styles(Some("no-such-language"), "x = 1").is_empty());
     }
 
