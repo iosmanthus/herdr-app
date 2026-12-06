@@ -414,6 +414,30 @@ fn brace_fold_ranges(text: &str) -> Vec<FoldRange> {
     ranges
 }
 
+/// HERDR: style runs for a fenced code block in a TextView, in the colors an
+/// editor shows without a `syntax` map. The fence's info string names the
+/// language (`rust`, `sh`, `ts`, ...); without one, a shebang can. Empty when
+/// neither matches a syntax.
+pub fn code_block_styles(language: Option<&str>, code: &str) -> Vec<(Range<usize>, HighlightStyle)> {
+    let Some(syntax) = resolve_syntax(None, language, code.lines().next()) else {
+        return Vec::new();
+    };
+    let mut highlighter = SyntectHighlighter {
+        language: syntax.name.clone().into(),
+        syntax,
+        highlights: Vec::new(),
+        fold_ranges: Vec::new(),
+        semantic_names: HashMap::new(),
+    };
+    highlighter.reparse(code);
+    let palette = SyntaxStyles::default();
+    highlighter
+        .highlights
+        .iter()
+        .filter_map(|(range, name)| palette.style(name).map(|style| (range.clone(), style)))
+        .collect()
+}
+
 /// HERDR: semantic overrides fall back to readable, dark-editor defaults.
 #[derive(Default)]
 pub(crate) struct SyntaxStyles(pub std::collections::HashMap<String, gpui::Hsla>);
@@ -467,6 +491,15 @@ mod tests {
         );
         let ranges: Vec<_> = runs.into_iter().map(|(range, _)| range).collect();
         assert_eq!(ranges, vec![0..2, 2..4, 4..6, 6..8, 8..10]);
+    }
+
+    #[test]
+    fn code_blocks_highlight_by_fence_or_shebang() {
+        let rust = code_block_styles(Some("rust"), "fn main() {}");
+        assert!(rust.iter().any(|(range, _)| range == &(0..2)), "{rust:?}");
+        assert!(!code_block_styles(None, "#!/bin/sh\necho hi\n").is_empty());
+        assert!(code_block_styles(None, "plain words").is_empty());
+        assert!(code_block_styles(Some("no-such-language"), "x = 1").is_empty());
     }
 
     #[test]

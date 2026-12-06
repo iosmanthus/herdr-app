@@ -67,7 +67,7 @@ mod input_tokens;
 // HERDR: syntax highlighting shipped with script editors.
 mod syntax;
 // HERDR: syntax highlighting for hosts that hand it to scripts.
-pub use syntax::{highlight_lines, syntax_name_for, LineHighlight};
+pub use syntax::{code_block_styles, highlight_lines, syntax_name_for, LineHighlight};
 pub use input_tokens::{
     InlineTokenCallbacks, inline_token_click_data, inline_token_context_data,
     inline_token_hover_data, input_token_state_methods, textarea_token_state_methods,
@@ -285,6 +285,13 @@ pub fn set_development_mode(enabled: bool) {
 pub fn init(cx: &mut App) {
     gpui_base::init(cx);
     style::init();
+    // HERDR: color fenced code blocks in TextViews with the editor's syntax
+    // set, unless the host installed TextView defaults of its own.
+    if !cx.has_global::<gpui_base::TextViewDefaults>() {
+        cx.set_global(gpui_base::TextViewDefaults::new().with_code_block_highlighter(|block| {
+            syntax::code_block_styles(block.lang().as_deref(), &block.code())
+        }));
+    }
 }
 
 /// Initializes the runtime and the catalog it will render.
